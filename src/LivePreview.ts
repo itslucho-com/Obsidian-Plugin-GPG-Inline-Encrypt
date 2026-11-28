@@ -1,7 +1,7 @@
 import { EditorView, ViewPlugin, ViewUpdate, Decoration, DecorationSet, WidgetType } from '@codemirror/view';
 import { App, editorLivePreviewField } from "obsidian";
 import type { PluginValue, } from '@codemirror/view';
-import { RangeSetBuilder } from '@codemirror/state';
+import { Prec, RangeSetBuilder } from '@codemirror/state';
 import { DecryptPreviewModal } from './DecryptPreviewModal';
 import GpgEncryptPlugin from '../main';
 
@@ -31,10 +31,21 @@ export class EncryptedWidget extends WidgetType {
         // Return div that contains decrypt button
         return div;
     }
+
+    // Same encrypted text in the same place: CodeMirror keeps the button it already drew
+    // instead of redrawing it on every cursor move
+    eq(other: EncryptedWidget): boolean {
+        return other.value === this.value && other.from === this.from && other.to === this.to;
+    }
 }
 
-// Live Preview Extension to change encrypted text into a image button
-export const livePreviewExtensionGpgEncrypt = (app: App, plugin: GpgEncryptPlugin) => ViewPlugin.fromClass(class implements PluginValue {
+// Live Preview Extension to change encrypted text into a image button.
+// Prec.highest: on lines without the cursor Obsidian hides the backticks of inline code with
+// its own replace decorations, and those come before plugin extensions. When they win, the
+// button only starts one character after the opening backtick and CodeMirror treats it as the
+// tail of a button already drawn, so on some redraws it is never drawn and the "SECRET" icon
+// disappears. With the highest precedence the button always covers the whole `gpg-base-64...`.
+export const livePreviewExtensionGpgEncrypt = (app: App, plugin: GpgEncryptPlugin) => Prec.highest(ViewPlugin.fromClass(class implements PluginValue {
     // Decoration set
     decorations: DecorationSet;
 
@@ -92,4 +103,4 @@ export const livePreviewExtensionGpgEncrypt = (app: App, plugin: GpgEncryptPlugi
 
     }
 },
-{ decorations: instance => instance.decorations });
+{ decorations: instance => instance.decorations }));
