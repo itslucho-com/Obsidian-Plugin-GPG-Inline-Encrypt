@@ -26,8 +26,5 @@
 	"dependencies": {
 		"@codemirror/language": "^6.13.1",
 		"openpgp": "^6.3.2"
-	},
-	"overrides": {
-		"minimatch": "^11.0.6"
 	}
 }
