@@ -3,6 +3,7 @@ import { App, DropdownComponent, PluginSettingTab, SecretComponent, Setting } fr
 import GpgEncryptPlugin from '../main';
 import { Settings } from './Settings';
 import { detectGpgPath, fileExists, getDeviceGpgPath, resolveGpgPath, setDeviceGpgPath } from './GpgPath';
+import { getEncryptionKeyProblem } from './openpgp';
 
 // Enum of types of GPG executable path status
 enum GpgExecPathStatus {
@@ -559,6 +560,13 @@ export class GpgSettingsTab extends PluginSettingTab {
 				const infoEl = this.openpgpKeyInfoEl.createDiv();
 				infoEl.className = "text-color-green";
 				infoEl.setText("✅ Public key loaded: " + keys.map((k) => k.userID + " (" + k.keyID + ")").join(", "));
+				// A key can load fine and still have no subkey OpenPGP.js can encrypt to (e.g. GnuPG's Kyber subkeys)
+				const problem = await getEncryptionKeyProblem(this.plugin.settings);
+				if (problem) {
+					const warnEl = this.openpgpKeyInfoEl.createDiv();
+					warnEl.className = "text-color-red";
+					warnEl.setText("❌ This key can't be used to encrypt: " + problem);
+				}
 			}
 		} catch (ex) {
 			const errEl = this.openpgpKeyInfoEl.createDiv();

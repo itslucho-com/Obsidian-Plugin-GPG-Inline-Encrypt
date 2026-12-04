@@ -37,6 +37,8 @@ When `openpgpjs` is selected, the settings show:
 4. **Passphrase cache duration (minutes)** — how long an entered passphrase is kept in memory before being required again.
 5. **Sign when encrypting** — also sign the text with your private key.
 
+> Note: OpenPGP.js does not support GnuPG's post-quantum subkeys (`ky768_cv25519`, `ky1024_cv448`). It ignores them, so a key whose only encryption subkey is one of these can't encrypt in `openpgpjs` mode (the settings show a warning). Add a classic encryption subkey with `gpg --quick-add-key <fingerprint> cv25519 encr`, export your keys again and paste them in the settings. Text that GnuPG encrypted to a post-quantum subkey can only be decrypted with the **CLI commands** library on desktop.
+
 > Note: in `openpgpjs` mode the private key is stored in the plugin's local data (`data.json`), protected by its own passphrase. The passphrase is never written to `data.json`. If you saved one with version 1.2.0 or earlier, it is moved automatically to the Keychain as `gpg-encrypt-passphrase` and removed from `data.json` the first time the plugin loads.
 
 ## Encrypt some text

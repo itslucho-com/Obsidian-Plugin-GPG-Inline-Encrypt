@@ -1,5 +1,5 @@
-import { readKey, readPrivateKey, decryptKey, createMessage, encrypt, readMessage, decrypt } from "openpgp";
-import type { EncryptOptions, DecryptOptions } from "openpgp";
+import { readKey, readPrivateKey, decryptKey, createMessage, encrypt, readMessage, decrypt, unarmor, enums } from "openpgp";
+import type { EncryptOptions, DecryptOptions, Key } from "openpgp";
 import type { SecretStorage } from "obsidian";
 import { GpgEncryptSettings } from "./Settings";
 import type { GpgResult } from "./gpg";
@@ -38,6 +38,107 @@ export function getPassphrase(settings: GpgEncryptSettings, secrets: Pick<Secret
 // Readable message from any thrown value (OpenPGP.js throws Error, but be defensive)
 function errorMessage(ex: unknown): string {
   return ex instanceof Error && ex.message ? ex.message : String(ex);
+}
+
+// Public key algorithms OpenPGP.js knows how to parse
+const SUPPORTED_ALGORITHMS = new Set<number>(Object.values(enums.publicKey).filter((v): v is number => typeof v === "number"));
+
+// GnuPG's post-quantum subkeys (ky768_cv25519, ky1024_cv448) use algorithm 8 (Kyber) in v5 LibrePGP packets
+const KYBER_ALGORITHM = 8;
+
+interface SubkeyPacketInfo { version: number; algorithm: number }
+
+// Version and algorithm of every subkey packet (public tag 14, secret tag 7) in an armored key, read from the
+// raw packet headers. OpenPGP.js silently drops the subkeys it cannot parse, so its Key object can't tell us.
+async function readSubkeyPackets(armoredKey: string): Promise<SubkeyPacketInfo[]> {
+  const { data } = await unarmor(armoredKey);
+  if (!(data instanceof Uint8Array)) return [];
+  const bytes = data;
+  const subkeys: SubkeyPacketInfo[] = [];
+  const readUint32 = (at: number) => ((bytes[at] << 24) >>> 0) + (bytes[at + 1] << 16) + (bytes[at + 2] << 8) + bytes[at + 3];
+  let pos = 0;
+  while (pos < bytes.length) {
+    const header = bytes[pos++];
+    if ((header & 0x80) === 0) break;
+    let tag: number;
+    let length: number;
+    if (header & 0x40) {
+      // New format header
+      tag = header & 0x3f;
+      const first = bytes[pos++];
+      if (first < 192) {
+        length = first;
+      } else if (first < 224) {
+        length = ((first - 192) << 8) + bytes[pos++] + 192;
+      } else if (first === 255) {
+        length = readUint32(pos);
+        pos += 4;
+      } else {
+        break; // Partial body lengths are never used for key material
+      }
+    } else {
+      // Old format header
+      tag = (header >> 2) & 0x0f;
+      const lengthType = header & 0x03;
+      if (lengthType === 0) {
+        length = bytes[pos++];
+      } else if (lengthType === 1) {
+        length = (bytes[pos] << 8) + bytes[pos + 1];
+        pos += 2;
+      } else if (lengthType === 2) {
+        length = readUint32(pos);
+        pos += 4;
+      } else {
+        break; // Indeterminate length
+      }
+    }
+    // v4, v5 and v6 key packets start with: version (1 byte), creation time (4), algorithm (1)
+    if ((tag === 14 || tag === 7) && length >= 6) {
+      subkeys.push({ version: bytes[pos], algorithm: bytes[pos + 5] });
+    }
+    pos += length;
+  }
+  return subkeys;
+}
+
+// Subkeys in the armored key that OpenPGP.js ignores (unknown algorithm or key version)
+async function findUnsupportedSubkeys(armoredKey: string): Promise<SubkeyPacketInfo[]> {
+  try {
+    const subkeys = await readSubkeyPackets(armoredKey);
+    return subkeys.filter((s) => !SUPPORTED_ALGORITHMS.has(s.algorithm) || (s.version !== 4 && s.version !== 6));
+  } catch {
+    return [];
+  }
+}
+
+// Human readable name for subkeys OpenPGP.js cannot use
+function describeUnsupportedSubkeys(subkeys: SubkeyPacketInfo[]): string {
+  if (subkeys.some((s) => s.algorithm === KYBER_ALGORITHM)) {
+    return "Kyber (GnuPG's post-quantum ky768_cv25519 / ky1024_cv448)";
+  }
+  return subkeys.map((s) => "algorithm " + s.algorithm + " (v" + s.version + " key)").join(", ");
+}
+
+// Why OpenPGP.js cannot encrypt to this public key, or null when it can
+async function encryptionKeyProblem(publicKey: Key, armoredKey: string): Promise<string | null> {
+  try {
+    await publicKey.getEncryptionKey();
+    return null;
+  } catch (ex) {
+    const unsupported = await findUnsupportedSubkeys(armoredKey);
+    if (unsupported.length === 0) return errorMessage(ex);
+    return "the encryption subkey of this key uses " + describeUnsupportedSubkeys(unsupported)
+      + ", which OpenPGP.js (the library used on mobile) does not support. Add a classic encryption subkey with"
+      + " \"gpg --quick-add-key " + publicKey.getFingerprint().toUpperCase() + " cv25519 encr\", export your keys"
+      + " again and paste them in the plugin settings, or use the CLI commands library on desktop.";
+  }
+}
+
+// Check that the configured public key can be used to encrypt with OpenPGP.js (null when it can)
+export async function getEncryptionKeyProblem(settings: GpgEncryptSettings): Promise<string | null> {
+  if (!settings.pgpPublicKeyArmored || settings.pgpPublicKeyArmored.trim() === "") return null;
+  const publicKey = await readKey({ armoredKey: settings.pgpPublicKeyArmored });
+  return encryptionKeyProblem(publicKey, settings.pgpPublicKeyArmored);
 }
 
 // Browser-safe base64 helpers (Buffer is not available on mobile)
@@ -97,6 +198,10 @@ export async function gpgEncrypt(settings: GpgEncryptSettings, plainText: string
       return { result: undefined, error: new Error("❌ No public key configured.") };
     }
     const publicKey = await readKey({ armoredKey: settings.pgpPublicKeyArmored });
+    const problem = await encryptionKeyProblem(publicKey, settings.pgpPublicKeyArmored);
+    if (problem) {
+      return { result: undefined, error: new Error("❌ Encryption failed: " + problem) };
+    }
     const encryptOptions: EncryptOptions & { format: "armored" } = {
       message: await createMessage({ text: plainText }),
       encryptionKeys: publicKey,
@@ -148,6 +253,13 @@ export async function gpgDecrypt(settings: GpgEncryptSettings, encryptedText: st
     }
     return { result: plainText, error: extraInfo ? new Error(extraInfo) : undefined };
   } catch (ex) {
-    return { result: undefined, error: new Error("❌ Decryption failed: " + errorMessage(ex)) };
+    // Text encrypted by GnuPG to a subkey OpenPGP.js dropped (e.g. Kyber) can't be decrypted here: say so
+    let hint = "";
+    const unsupported = await findUnsupportedSubkeys(settings.pgpPrivateKeyArmored);
+    if (unsupported.length > 0) {
+      hint = " (your private key has a subkey that uses " + describeUnsupportedSubkeys(unsupported)
+        + ", which OpenPGP.js does not support: text encrypted to that subkey can only be decrypted with the CLI commands library on desktop)";
+    }
+    return { result: undefined, error: new Error("❌ Decryption failed: " + errorMessage(ex) + hint) };
   }
 }
